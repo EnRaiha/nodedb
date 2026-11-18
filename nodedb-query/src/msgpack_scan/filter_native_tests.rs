@@ -74,3 +74,177 @@ fn malformed_native_filter_bodies_return_errors() {
             .is_err()
     );
 }
+
+/// Every filter answers the same on the value path and both binary paths.
+fn answers(row: &Value, filter: &ScanFilter) -> bool {
+    let crs = CrsContext::builtin_only();
+    let bytes = zerompk::to_msgpack_vec(row).unwrap();
+    let value = filter.matches_value(row, &crs).unwrap();
+    assert_eq!(filter.matches_binary(&bytes, &crs).unwrap(), value);
+    assert_eq!(
+        filter
+            .matches_binary_indexed(&bytes, &FieldIndex::empty(), &crs)
+            .unwrap(),
+        value
+    );
+    value
+}
+
+fn list(items: &[Value]) -> Value {
+    Value::Array(items.to_vec())
+}
+
+fn mgr_row(mgr: Value) -> Value {
+    Value::Object(std::collections::HashMap::from([
+        ("mgr".to_owned(), mgr),
+        ("other".to_owned(), Value::Null),
+    ]))
+}
+
+#[test]
+fn a_comparison_with_a_null_cell_matches_no_row() {
+    let row = mgr_row(Value::Null);
+    let one = Value::Integer(1);
+    for filter in [
+        predicate("mgr", FilterOp::Eq, Value::Null),
+        predicate("mgr", FilterOp::Eq, one.clone()),
+        predicate("mgr", FilterOp::Ne, one.clone()),
+        predicate("mgr", FilterOp::In, list(&[one.clone(), Value::Null])),
+        predicate(
+            "mgr",
+            FilterOp::NotIn,
+            list(&[one.clone(), Value::Integer(2)]),
+        ),
+        predicate("mgr", FilterOp::NotIn, list(&[one.clone(), Value::Null])),
+        predicate("mgr", FilterOp::EqColumn, Value::String("other".to_owned())),
+        predicate("mgr", FilterOp::NeColumn, Value::String("other".to_owned())),
+    ] {
+        assert!(!answers(&row, &filter), "{filter:?}");
+    }
+}
+
+#[test]
+fn a_null_operand_matches_no_row() {
+    let row = mgr_row(Value::Integer(3));
+    let one = Value::Integer(1);
+    assert!(!answers(&row, &predicate("mgr", FilterOp::Eq, Value::Null)));
+    assert!(!answers(&row, &predicate("mgr", FilterOp::Ne, Value::Null)));
+    // `NOT IN` with a NULL in the list is never true.
+    assert!(!answers(
+        &row,
+        &predicate("mgr", FilterOp::NotIn, list(&[one.clone(), Value::Null]))
+    ));
+    // `IN` with a NULL in the list still matches a listed value.
+    assert!(answers(
+        &row,
+        &predicate("mgr", FilterOp::In, list(&[Value::Integer(3), Value::Null]))
+    ));
+}
+
+#[test]
+fn a_comparison_with_a_known_cell_keeps_its_answer() {
+    let row = mgr_row(Value::Integer(3));
+    let one = Value::Integer(1);
+    assert!(answers(&row, &predicate("mgr", FilterOp::Ne, one.clone())));
+    assert!(answers(
+        &row,
+        &predicate(
+            "mgr",
+            FilterOp::NotIn,
+            list(&[one.clone(), Value::Integer(2)])
+        )
+    ));
+    assert!(answers(
+        &row,
+        &predicate("mgr", FilterOp::Eq, Value::Integer(3))
+    ));
+    assert!(!answers(&row, &predicate("mgr", FilterOp::Eq, one)));
+}
+
+/// Three-valued truth of `cell <op> operand`. `None` is unknown.
+fn truth(op: FilterOp, cell: &Value, operand: &Value) -> Option<bool> {
+    let scalar = |compare: fn(i64, i64) -> bool| match (cell, operand) {
+        (Value::Integer(c), Value::Integer(k)) => Some(compare(*c, *k)),
+        _ => None,
+    };
+    let in_list = || -> Option<bool> {
+        let Value::Array(items) = operand else {
+            return None;
+        };
+        if cell.is_null() {
+            return None;
+        }
+        if items.iter().any(|item| item == cell) {
+            return Some(true);
+        }
+        if items.iter().any(Value::is_null) {
+            None
+        } else {
+            Some(false)
+        }
+    };
+    match op {
+        FilterOp::Eq => scalar(|c, k| c == k),
+        FilterOp::Ne => scalar(|c, k| c != k),
+        FilterOp::Gt => scalar(|c, k| c > k),
+        FilterOp::Gte => scalar(|c, k| c >= k),
+        FilterOp::Lt => scalar(|c, k| c < k),
+        FilterOp::Lte => scalar(|c, k| c <= k),
+        FilterOp::In => in_list(),
+        FilterOp::NotIn => in_list().map(|found| !found),
+        other => panic!("no reference truth for {other:?}"),
+    }
+}
+
+/// Ternary logic partitioning. For a predicate `p`, every row lands in exactly
+/// one of `p`, `NOT p` and `p IS NULL` (unknown). The two operators of a pair
+/// never both match, and a row in neither is the unknown one. The value path
+/// and both binary paths must agree on every cell, through `answers`.
+#[test]
+fn every_cell_lands_in_exactly_one_ternary_partition() {
+    let cells = [
+        Value::Null,
+        Value::Integer(0),
+        Value::Integer(1),
+        Value::Integer(2),
+        Value::Integer(3),
+    ];
+    let scalars = [Value::Null, Value::Integer(1), Value::Integer(2)];
+    let lists = [
+        list(&[Value::Integer(1), Value::Integer(2)]),
+        list(&[Value::Integer(1), Value::Null]),
+        list(&[Value::Null]),
+    ];
+    let mut cases: Vec<(FilterOp, FilterOp, &Value)> = Vec::new();
+    for operand in &scalars {
+        for (p, q) in [
+            (FilterOp::Eq, FilterOp::Ne),
+            (FilterOp::Gt, FilterOp::Lte),
+            (FilterOp::Gte, FilterOp::Lt),
+        ] {
+            cases.push((p, q, operand));
+        }
+    }
+    for operand in &lists {
+        cases.push((FilterOp::In, FilterOp::NotIn, operand));
+    }
+
+    for cell in &cells {
+        let row = mgr_row(cell.clone());
+        for (p, q, operand) in &cases {
+            let p_matches = answers(&row, &predicate("mgr", *p, (*operand).clone()));
+            let q_matches = answers(&row, &predicate("mgr", *q, (*operand).clone()));
+            let p_truth = truth(*p, cell, operand);
+            let q_truth = truth(*q, cell, operand);
+            let at = format!("cell {cell:?}, {p:?} / {q:?}, operand {operand:?}");
+            assert_eq!(p_matches, p_truth == Some(true), "p: {at}");
+            assert_eq!(q_matches, q_truth == Some(true), "NOT p: {at}");
+            assert!(!(p_matches && q_matches), "p and NOT p both match: {at}");
+            assert_eq!(
+                !p_matches && !q_matches,
+                p_truth.is_none(),
+                "a row in neither is the unknown one: {at}"
+            );
+        }
+    }
+}
