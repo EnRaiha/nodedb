@@ -75,18 +75,29 @@ fn malformed_native_filter_bodies_return_errors() {
     );
 }
 
-/// Every filter answers the same on the value path and both binary paths.
+/// Every filter answers the same on three routes: the value path, the native
+/// tagged format (both binary entry points decode it and call the value path),
+/// and plain MessagePack, the only format that reaches the byte-level `eval_op`.
 fn answers(row: &Value, filter: &ScanFilter) -> bool {
     let crs = CrsContext::builtin_only();
-    let bytes = zerompk::to_msgpack_vec(row).unwrap();
+    let native = zerompk::to_msgpack_vec(row).unwrap();
+    let plain = nodedb_types::json_to_msgpack(&serde_json::Value::from(row.clone())).unwrap();
     let value = filter.matches_value(row, &crs).unwrap();
-    assert_eq!(filter.matches_binary(&bytes, &crs).unwrap(), value);
-    assert_eq!(
-        filter
-            .matches_binary_indexed(&bytes, &FieldIndex::empty(), &crs)
-            .unwrap(),
-        value
-    );
+    for (route, bytes) in [("native", &native), ("plain", &plain)] {
+        assert_eq!(
+            filter.matches_binary(bytes, &crs).unwrap(),
+            value,
+            "matches_binary on {route} msgpack"
+        );
+        // The native format decodes and skips the index, and plain MessagePack
+        // reads fields through it, so the index must describe the document.
+        let index = FieldIndex::build(bytes, 0).unwrap_or_else(FieldIndex::empty);
+        assert_eq!(
+            filter.matches_binary_indexed(bytes, &index, &crs).unwrap(),
+            value,
+            "matches_binary_indexed on {route} msgpack"
+        );
+    }
     value
 }
 
