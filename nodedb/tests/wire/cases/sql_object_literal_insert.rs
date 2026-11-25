@@ -305,7 +305,8 @@ async fn object_literal_batch_insert_heterogeneous_keys() {
 
     server.exec("CREATE COLLECTION hetero_docs").await.unwrap();
 
-    // Different rows have different keys — union columns, NULL for missing.
+    // Different rows have different keys. A key a row leaves out is not
+    // supplied, so it is never stored as NULL.
     server
         .exec("INSERT INTO hetero_docs [{ id: 'h1', name: 'Alice', age: 30 }, { id: 'h2', name: 'Bob', role: 'admin' }]")
         .await
@@ -320,6 +321,54 @@ async fn object_literal_batch_insert_heterogeneous_keys() {
         2,
         "hetero batch should create 2 rows, got: {rows:?}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn object_literal_batch_missing_key_takes_default_and_upsert_keeps_field() {
+    let server = TestServer::start().await;
+
+    server
+        .exec(
+            "CREATE COLLECTION d_batch (\
+                id TEXT PRIMARY KEY, n INT DEFAULT 5, note TEXT\
+            ) WITH (engine='document_strict')",
+        )
+        .await
+        .unwrap();
+
+    server
+        .exec("INSERT INTO d_batch [{ id: 'a', n: 1, note: 'keep' }, { id: 'b' }]")
+        .await
+        .unwrap();
+    let n = server
+        .query_text("SELECT n FROM d_batch WHERE id = 'b'")
+        .await
+        .unwrap();
+    assert_eq!(n, vec!["5".to_string()], "missing key takes the DEFAULT");
+
+    server
+        .exec("UPSERT INTO d_batch [{ id: 'a', n: 2 }, { id: 'c', note: 'x' }]")
+        .await
+        .unwrap();
+    let note = server
+        .query_text("SELECT note FROM d_batch WHERE id = 'a'")
+        .await
+        .unwrap();
+    assert_eq!(
+        note,
+        vec!["keep".to_string()],
+        "upsert keeps the stored field"
+    );
+    let n = server
+        .query_text("SELECT n FROM d_batch WHERE id = 'a'")
+        .await
+        .unwrap();
+    assert_eq!(n, vec!["2".to_string()]);
+    let n = server
+        .query_text("SELECT n FROM d_batch WHERE id = 'c'")
+        .await
+        .unwrap();
+    assert_eq!(n, vec!["5".to_string()], "new upsert row takes the DEFAULT");
 }
 
 // ── Graph edge PROPERTIES with { } ──

@@ -111,7 +111,7 @@ fn rewrite_array_form(coll_name: &str, obj_str: &str) -> Result<Option<String>, 
         return Ok(None);
     };
     let objects = parsed?;
-    if objects.is_empty() {
+    if objects.is_empty() || objects.iter().all(|object| object.is_empty()) {
         return Ok(None);
     }
     fields_to_values_sql(coll_name, &objects).map(Some)
@@ -119,7 +119,10 @@ fn rewrite_array_form(coll_name: &str, obj_str: &str) -> Result<Option<String>, 
 
 /// Build `INSERT INTO coll (col_union) VALUES (row1), (row2), ...`
 ///
-/// Collects the union of all keys across all rows. Missing keys get NULL.
+/// Collects the union of all keys across all rows. A row missing a key
+/// writes `DEFAULT` there. The planner reads that cell as not supplied, so an
+/// insert takes any declared DEFAULT and an upsert does not write NULL over
+/// an existing stored field.
 /// A `$N` parameter reference stays `$N` in the row, so the statement's
 /// parameter binder binds it typed, as in a `VALUES` clause.
 fn fields_to_values_sql(coll_name: &str, rows: &[ObjectTemplate]) -> Result<String, SqlError> {
@@ -140,7 +143,7 @@ fn fields_to_values_sql(coll_name: &str, rows: &[ObjectTemplate]) -> Result<Stri
                 .iter()
                 .map(|k| match row.get(k) {
                     Some(v) => literal_sql(v),
-                    None => "NULL".to_string(),
+                    None => "DEFAULT".to_string(),
                 })
                 .collect();
             format!("({})", vals.join(", "))
@@ -229,7 +232,7 @@ mod template_tests {
         assert_eq!(
             try_rewrite_object_literal("INSERT INTO c [{ id: $1 }, { id: $2, n: 3 }]"),
             Ok(Some(
-                "INSERT INTO c (id, n) VALUES ($1, NULL), ($2, 3)".to_string()
+                "INSERT INTO c (id, n) VALUES ($1, DEFAULT), ($2, 3)".to_string()
             ))
         );
         assert_eq!(

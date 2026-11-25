@@ -23,6 +23,9 @@ pub(in crate::control::server::shared::ddl::neutral::collection) struct ParsedIn
     pub returning_clause: Option<String>,
     /// Collection type looked up from the catalog. Drives the write plan.
     pub collection_type: Option<nodedb_types::CollectionType>,
+    /// First column named in the parsed `VALUES` statement, kept so rebuilding
+    /// an all-`DEFAULT` batch still emits a valid column list.
+    pub fallback_column: Option<String>,
 }
 
 pub(in crate::control::server::shared::ddl::neutral::collection) fn extract_vector_fields(

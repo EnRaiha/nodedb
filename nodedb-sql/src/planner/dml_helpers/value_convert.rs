@@ -14,6 +14,9 @@ use crate::error::{Result, SqlError};
 use crate::resolver::expr::convert_value;
 use crate::types::*;
 
+/// A `DEFAULT` cell leaves its column out of the row. The column is then not
+/// supplied: an insert materializes any declared DEFAULT, and an upsert does
+/// not write NULL over an existing stored field.
 pub(crate) fn convert_value_rows(
     columns: &[String],
     rows: &[ast::Parens<Vec<ast::Expr>>],
@@ -23,6 +26,7 @@ pub(crate) fn convert_value_rows(
         .map(|row| {
             row.iter()
                 .enumerate()
+                .filter(|(_, expr)| !is_default_cell(expr))
                 .map(|(i, expr)| {
                     let col = columns.get(i).cloned().unwrap_or_else(|| format!("col{i}"));
                     let val = expr_to_sql_value(expr, crs)?;
@@ -31,6 +35,22 @@ pub(crate) fn convert_value_rows(
                 .collect::<Result<Vec<_>>>()
         })
         .collect()
+}
+
+/// Whether a `VALUES` cell is the bare `DEFAULT` keyword. A quoted
+/// `"DEFAULT"` is a column name and a `'DEFAULT'` is text, so neither counts.
+pub(crate) fn is_default_cell(expr: &ast::Expr) -> bool {
+    matches!(
+        expr,
+        ast::Expr::Identifier(ident)
+            if ident.quote_style.is_none() && ident.value.eq_ignore_ascii_case("DEFAULT")
+    )
+}
+
+/// Whether a `VALUES` cell written as text is the bare `DEFAULT` keyword,
+/// for a caller that splits `VALUES` text itself.
+pub fn is_default_cell_text(text: &str) -> bool {
+    text.trim().eq_ignore_ascii_case("DEFAULT")
 }
 
 /// One `VALUES` cell written as text, resolved by the `VALUES` cell rule:

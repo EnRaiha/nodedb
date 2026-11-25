@@ -178,12 +178,18 @@ fn parse_values_form(
         }
     }
 
+    let fallback_column = columns
+        .first()
+        .map(|col| col.trim().trim_matches('"').to_string())
+        .filter(|col| !col.is_empty());
+
     Some(Ok(ParsedInsert {
         coll_name: coll_name.to_string(),
         rows,
         // Stamped by `parse_write_statement`, which owns the split.
         returning_clause: None,
         collection_type: coll_type,
+        fallback_column,
     }))
 }
 
@@ -210,6 +216,13 @@ fn parse_row(
     for (col, val) in columns.iter().zip(values.iter()) {
         let col = col.trim().trim_matches('"');
         let val = val.trim();
+        // A bare `DEFAULT` cell is not supplied. The rebuilt statement then
+        // leaves the column out of this row so planning treats it like an
+        // omitted column: an insert takes any declared DEFAULT, and an upsert
+        // does not overwrite an existing stored field with NULL.
+        if nodedb_sql::planner::dml_helpers::is_default_cell_text(val) {
+            continue;
+        }
         if col.eq_ignore_ascii_case("id")
             || col.eq_ignore_ascii_case("document_id")
             || col.eq_ignore_ascii_case("key")
@@ -268,5 +281,22 @@ mod tests {
             parsed.rows[1].fields.get("n"),
             Some(&nodedb_types::Value::Integer(3))
         );
+    }
+
+    #[test]
+    fn all_default_values_row_preserves_fallback_column() {
+        let sql = "UPSERT INTO c (id, n) VALUES (DEFAULT, DEFAULT);";
+        let parsed = parse_values_form(
+            sql,
+            "UPSERT INTO ",
+            "c",
+            None,
+            &nodedb_crs::CrsContext::builtin_only(),
+            crate::types::TenantId::new(1),
+        )
+        .expect("statement should be recognized")
+        .expect("statement should parse");
+        assert!(parsed.rows[0].fields.is_empty());
+        assert_eq!(parsed.fallback_column.as_deref(), Some("id"));
     }
 }

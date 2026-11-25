@@ -248,8 +248,12 @@ fn extract_insert_fields(sql: &str) -> Result<HashMap<String, nodedb_types::Valu
     let mut fields = HashMap::new();
     for (i, col) in cols.iter().enumerate() {
         if let Some(val_str) = vals.get(i) {
+            let val_str = val_str.trim();
+            if nodedb_sql::planner::dml_helpers::is_default_cell_text(val_str) {
+                continue;
+            }
             let col_name = col.trim_matches('"').trim_matches('`').to_lowercase();
-            let val = parse_sql_literal(val_str.trim());
+            let val = parse_sql_literal(val_str);
             fields.insert(col_name, val);
         }
     }
@@ -425,6 +429,19 @@ mod tests {
             Some(&nodedb_types::Value::String("hello".into()))
         );
         assert_eq!(fields.get("b"), Some(&nodedb_types::Value::Integer(42)));
+    }
+
+    #[test]
+    fn extract_insert_fields_skips_bare_default_and_keeps_quoted_default() {
+        let fields =
+            extract_insert_fields("INSERT INTO t (a, b, c) VALUES (DEFAULT, default, 'DEFAULT')")
+                .unwrap();
+        assert!(!fields.contains_key("a"));
+        assert!(!fields.contains_key("b"));
+        assert_eq!(
+            fields.get("c"),
+            Some(&nodedb_types::Value::String("DEFAULT".into()))
+        );
     }
 
     #[test]

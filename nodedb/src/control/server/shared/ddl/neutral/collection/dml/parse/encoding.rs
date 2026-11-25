@@ -21,63 +21,54 @@ pub(in crate::control::server::shared::ddl::neutral::collection) fn fields_to_in
     collection: &str,
     fields: &std::collections::HashMap<String, nodedb_types::Value>,
 ) -> String {
-    fields_to_write_sql("INSERT INTO", collection, std::slice::from_ref(fields))
+    fields_to_write_sql(
+        "INSERT INTO",
+        collection,
+        std::slice::from_ref(fields),
+        None,
+    )
 }
 
-/// Build the SQL INSERT statements for the field maps of `rows`, in row order.
-/// See `fields_to_insert_sql` for the identifier quoting rationale and
-/// `write_statements` for the grouping rule.
-pub(in crate::control::server::shared::ddl::neutral::collection) fn rows_to_insert_sqls(
+/// Build one SQL INSERT statement from the field maps of its rows, in row
+/// order. See `fields_to_insert_sql` for the identifier quoting rationale.
+pub(in crate::control::server::shared::ddl::neutral::collection) fn rows_to_insert_sql(
     collection: &str,
     rows: &[std::collections::HashMap<String, nodedb_types::Value>],
-) -> Vec<String> {
-    write_statements("INSERT INTO", collection, rows)
+    fallback_column: Option<&str>,
+) -> String {
+    fields_to_write_sql("INSERT INTO", collection, rows, fallback_column)
 }
 
-/// Build the SQL UPSERT statements for the field maps of `rows`, in row order.
-/// See `fields_to_insert_sql` for the identifier quoting rationale and
-/// `write_statements` for the grouping rule.
-pub(in crate::control::server::shared::ddl::neutral::collection) fn fields_to_upsert_sqls(
+/// Build one SQL UPSERT statement from the field maps of its rows, in row
+/// order. See `fields_to_insert_sql` for the identifier quoting rationale.
+pub(in crate::control::server::shared::ddl::neutral::collection) fn fields_to_upsert_sql(
     collection: &str,
     rows: &[std::collections::HashMap<String, nodedb_types::Value>],
-) -> Vec<String> {
-    write_statements("UPSERT INTO", collection, rows)
+    fallback_column: Option<&str>,
+) -> String {
+    fields_to_write_sql("UPSERT INTO", collection, rows, fallback_column)
 }
 
-/// One statement per run of consecutive rows that name the same keys. A key a
-/// row does not name stays out of its statement, so a declared DEFAULT fills it
-/// on insert and an upsert leaves the stored field alone. A statement never
-/// writes `NULL` for a key its row did not supply.
-fn write_statements(
-    keyword: &str,
-    collection: &str,
-    rows: &[std::collections::HashMap<String, nodedb_types::Value>],
-) -> Vec<String> {
-    let mut statements = Vec::new();
-    let mut start = 0;
-    for end in 1..=rows.len() {
-        let run_ends = end == rows.len()
-            || rows[end].len() != rows[start].len()
-            || rows[end].keys().any(|k| !rows[start].contains_key(k));
-        if run_ends {
-            statements.push(fields_to_write_sql(keyword, collection, &rows[start..end]));
-            start = end;
-        }
-    }
-    statements
-}
-
-/// The column list is the sorted union of every row's keys. The caller passes
-/// rows that name the same keys, so no cell is filled.
+/// The column list is the sorted union of every row's keys. A row missing
+/// a column writes `DEFAULT` there, so the planner reads the cell as not
+/// supplied: an insert takes any declared DEFAULT, and an upsert does not
+/// write NULL over an existing stored field. One statement carries every row,
+/// so the rows commit together.
 fn fields_to_write_sql(
     keyword: &str,
     collection: &str,
     rows: &[std::collections::HashMap<String, nodedb_types::Value>],
+    fallback_column: Option<&str>,
 ) -> String {
-    let columns: std::collections::BTreeSet<&str> = rows
+    let mut columns: std::collections::BTreeSet<&str> = rows
         .iter()
         .flat_map(|row| row.keys().map(String::as_str))
         .collect();
+    if columns.is_empty()
+        && let Some(col) = fallback_column
+    {
+        columns.insert(col);
+    }
     let cols: Vec<String> = columns
         .iter()
         .map(|key| quote_column_identifier(key))
@@ -89,7 +80,7 @@ fn fields_to_write_sql(
                 .iter()
                 .map(|key| match row.get(*key) {
                     Some(value) => value_to_sql_literal(value),
-                    None => "NULL".to_owned(),
+                    None => "DEFAULT".to_owned(),
                 })
                 .collect();
             format!("({})", vals.join(", "))
@@ -128,7 +119,7 @@ mod tests {
             "a); DROP COLLECTION other; --",
             nodedb_types::Value::Integer(1),
         );
-        let sql = fields_to_upsert_sqls("t", std::slice::from_ref(&fields)).remove(0);
+        let sql = fields_to_upsert_sql("t", std::slice::from_ref(&fields), None);
         let quoted = "\"a); DROP COLLECTION other; --\"";
         assert!(sql.contains(quoted));
         for part in sql.split(quoted) {
@@ -156,7 +147,7 @@ mod tests {
             "a\"); DROP COLLECTION other; --",
             nodedb_types::Value::Integer(1),
         );
-        let sql = fields_to_upsert_sqls("t", std::slice::from_ref(&fields)).remove(0);
+        let sql = fields_to_upsert_sql("t", std::slice::from_ref(&fields), None);
         assert!(sql.contains("\"a\"\"); DROP COLLECTION other; --\""));
     }
 
@@ -165,48 +156,37 @@ mod tests {
     #[test]
     fn upsert_sql_writes_a_nan_float_as_a_float8_cast() {
         let fields = one_field("score", nodedb_types::Value::Float(f64::NAN));
-        let sql = fields_to_upsert_sqls("t", std::slice::from_ref(&fields)).remove(0);
+        let sql = fields_to_upsert_sql("t", std::slice::from_ref(&fields), None);
         assert!(sql.ends_with(", 'NaN'::FLOAT8)"), "{sql}");
     }
 
     #[test]
     fn upsert_sql_writes_an_infinite_float_as_a_float8_cast() {
         let fields = one_field("score", nodedb_types::Value::Float(f64::INFINITY));
-        let sql = fields_to_upsert_sqls("t", std::slice::from_ref(&fields)).remove(0);
+        let sql = fields_to_upsert_sql("t", std::slice::from_ref(&fields), None);
         assert!(sql.ends_with(", 'Infinity'::FLOAT8)"), "{sql}");
     }
 
     #[test]
-    fn upsert_sql_writes_one_tuple_per_row_of_the_same_keys() {
-        let mut first = HashMap::new();
-        first.insert("id".into(), nodedb_types::Value::String("a".into()));
-        first.insert("n".into(), nodedb_types::Value::Integer(1));
-        let mut second = first.clone();
-        second.insert("n".into(), nodedb_types::Value::Integer(2));
-        let sqls = fields_to_upsert_sqls("t", &[first, second]);
-        assert_eq!(sqls.len(), 1);
-        assert!(
-            sqls[0].starts_with("UPSERT INTO t (\"id\", \"n\") VALUES ("),
-            "{}",
-            sqls[0]
-        );
-        assert_eq!(sqls[0].matches("), (").count(), 1, "{}", sqls[0]);
-    }
-
-    #[test]
-    fn a_row_missing_a_key_never_gets_a_null_for_it() {
+    fn upsert_sql_writes_one_tuple_per_row_over_the_column_union() {
         let mut first = HashMap::new();
         first.insert("id".into(), nodedb_types::Value::String("a".into()));
         first.insert("n".into(), nodedb_types::Value::Integer(1));
         let mut second = HashMap::new();
         second.insert("id".into(), nodedb_types::Value::String("b".into()));
-        for sqls in [
-            rows_to_insert_sqls("t", &[first.clone(), second.clone()]),
-            fields_to_upsert_sqls("t", &[first, second]),
-        ] {
-            assert_eq!(sqls.len(), 2, "{sqls:?}");
-            assert!(!sqls[1].contains("NULL"), "{}", sqls[1]);
-            assert!(!sqls[1].contains("\"n\""), "{}", sqls[1]);
-        }
+        let sql = fields_to_upsert_sql("t", &[first, second], None);
+        assert!(
+            sql.starts_with("UPSERT INTO t (\"id\", \"n\") VALUES ("),
+            "{sql}"
+        );
+        assert_eq!(sql.matches("), (").count(), 1, "{sql}");
+        assert!(sql.ends_with(", DEFAULT)"), "{sql}");
+        assert!(!sql.contains("NULL"), "{sql}");
+    }
+
+    #[test]
+    fn upsert_sql_uses_fallback_column_when_every_row_is_empty() {
+        let sql = fields_to_upsert_sql("t", &[HashMap::new(), HashMap::new()], Some("id"));
+        assert_eq!(sql, "UPSERT INTO t (\"id\") VALUES (DEFAULT), (DEFAULT)");
     }
 }

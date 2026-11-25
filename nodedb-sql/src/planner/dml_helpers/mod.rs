@@ -42,7 +42,7 @@ pub(super) use range_check::{
     check_declared_int_ranges, check_declared_int_ranges_in_assignments, coerce_and_check_rows,
 };
 pub(super) use value_convert::convert_value_rows;
-pub use value_convert::parse_values_cell;
+pub use value_convert::{is_default_cell_text, parse_values_cell};
 pub(super) use vector_primary_dml::{
     VectorPrimaryUpdateParams, build_vector_primary_delete_plan,
     build_vector_primary_truncate_plan, build_vector_primary_update_plan, is_vector_primary,

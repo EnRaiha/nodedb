@@ -8,7 +8,7 @@ use super::range_check::{
     check_declared_float_ranges, check_declared_float_ranges_in_assignments,
     check_declared_int_ranges, check_declared_int_ranges_in_assignments,
 };
-use super::value_convert::expr_to_sql_value;
+use super::value_convert::{expr_to_sql_value, is_default_cell};
 use crate::error::{Result, SqlError};
 use crate::planner::declared_type_coerce::{
     coerce_assignments_to_declared_types, coerce_row_to_declared_types,
@@ -87,6 +87,10 @@ pub(crate) fn build_kv_insert_plan(params: KvInsertParams<'_>) -> Result<Vec<Sql
         let mut row: Vec<(String, SqlValue)> = Vec::with_capacity(columns.len());
         for (i, col) in columns.iter().enumerate() {
             let Some(expr) = row_exprs.get(i) else { break };
+            // A `DEFAULT` cell is not supplied: see `convert_value_rows`.
+            if is_default_cell(expr) {
+                continue;
+            }
             row.push((col.clone(), expr_to_sql_value(expr, &crs)?));
         }
         volatile_defaults |= compiled_defaults.materialize_row(&mut row, catalog)?;
