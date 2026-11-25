@@ -112,6 +112,15 @@ pub(super) fn array_elem_functions() -> Vec<FunctionMeta> {
             arg_types::ARRAY_ELEM_ARGS,
         ),
         m(
+            "sql_any_eq",
+            Scalar,
+            2,
+            2,
+            no_trigger(),
+            Some(ColumnType::Bool),
+            arg_types::SQL_ANY_EQ_ARGS,
+        ),
+        m(
             "array_position",
             Scalar,
             2,

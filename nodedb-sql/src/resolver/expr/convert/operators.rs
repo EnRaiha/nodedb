@@ -126,10 +126,13 @@ pub(super) fn convert_unary(
     })
 }
 
-/// `left = ANY(right)` — desugar into InList over array elements.
-/// When `right` resolves to an ArrayLiteral (or a function call that
-/// the bridge/evaluator will fold to an array), emit InList so the
-/// downstream scan filter path handles it natively.
+/// Lower `left = ANY(right)`.
+///
+/// An array literal (including `current_schemas(...)`, folded to an array
+/// literal during expression conversion) expands to `InList` so the scan
+/// filter path handles it directly. Any other right-hand operand (a column,
+/// `COALESCE(...)`, `array_append(...)`, JSON path, `NULL`, or parameter)
+/// lowers to `sql_any_eq(left, right)` for three-valued coercing membership.
 pub(super) fn convert_any_op(
     left: &Expr,
     compare_op: &BinaryOperator,
@@ -146,25 +149,18 @@ pub(super) fn convert_any_op(
     }
     let left_expr = convert_expr_depth(left, depth, scope)?;
     let right_expr = convert_expr_depth(right, depth, scope)?;
-    // A column holds an array, so `x = ANY(col)` is membership in that array.
-    if matches!(right_expr, SqlExpr::Column { .. }) {
-        return Ok(SqlExpr::Function {
-            name: "array_contains".into(),
-            args: vec![right_expr, left_expr],
+    match right_expr {
+        SqlExpr::ArrayLiteral(elems) => Ok(SqlExpr::InList {
+            expr: Box::new(left_expr),
+            list: elems,
+            negated: false,
+        }),
+        other => Ok(SqlExpr::Function {
+            name: "sql_any_eq".into(),
+            args: vec![left_expr, other],
             distinct: false,
-        });
+        }),
     }
-    // Expand the right-hand side into a list if it is an array literal;
-    // otherwise wrap as a single-element list so InList still evaluates.
-    let list = match right_expr {
-        SqlExpr::ArrayLiteral(elems) => elems,
-        other => vec![other],
-    };
-    Ok(SqlExpr::InList {
-        expr: Box::new(left_expr),
-        list,
-        negated: false,
-    })
 }
 
 #[cfg(test)]
@@ -172,19 +168,36 @@ mod tests {
     use crate::resolver::expr::convert::entry::tests::{select_expr_lowered, where_sql_expr};
     use crate::types::*;
 
-    /// `2 = ANY(tags)` over an array column lowers to membership in the array,
-    /// `array_contains(tags, 2)`, not to `2 IN (tags)`.
+    /// `2 = ANY(tags)` and non-literal array expressions lower to three-valued
+    /// membership `sql_any_eq(2, <rhs>)`, while `2 = ANY(ARRAY[1, 2])` stays
+    /// an `InList`.
     #[test]
-    fn any_over_a_column_lowers_to_array_contains() {
+    fn any_over_a_column_lowers_to_sql_any_eq() {
         let expr = where_sql_expr("SELECT * FROM t WHERE 2 = ANY(tags)");
         match expr {
             SqlExpr::Function { name, args, .. } => {
-                assert_eq!(name, "array_contains");
-                assert!(matches!(&args[0], SqlExpr::Column { name, .. } if name == "tags"));
-                assert!(matches!(&args[1], SqlExpr::Literal(SqlValue::Int(2))));
+                assert_eq!(name, "sql_any_eq");
+                assert!(matches!(&args[0], SqlExpr::Literal(SqlValue::Int(2))));
+                assert!(matches!(&args[1], SqlExpr::Column { name, .. } if name == "tags"));
             }
-            other => panic!("expected array_contains, got {other:?}"),
+            other => panic!("expected sql_any_eq, got {other:?}"),
         }
+
+        let fn_expr = where_sql_expr("SELECT * FROM t WHERE 2 = ANY(COALESCE(tags, ARRAY[2]))");
+        assert!(matches!(
+            fn_expr,
+            SqlExpr::Function { ref name, ref args, .. } if name == "sql_any_eq" && args.len() == 2
+        ));
+
+        let null_expr = where_sql_expr("SELECT * FROM t WHERE 2 = ANY(NULL)");
+        assert!(matches!(
+            null_expr,
+            SqlExpr::Function { ref name, ref args, .. }
+                if name == "sql_any_eq" && matches!(args.get(1), Some(SqlExpr::Literal(SqlValue::Null)))
+        ));
+
+        let lit_expr = where_sql_expr("SELECT * FROM t WHERE 2 = ANY(ARRAY[1, 2])");
+        assert!(matches!(lit_expr, SqlExpr::InList { .. }));
     }
 
     /// `"col" = 'literal'` — double-quoted identifier on the left, single-quoted

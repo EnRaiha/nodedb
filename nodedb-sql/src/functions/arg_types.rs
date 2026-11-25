@@ -327,6 +327,9 @@ pub static NANOID_ARGS: &[ArgTypeSpec] = &[typed("length", INT64_ONLY)];
 /// `array_reverse(arr)` — a single array argument.
 pub static ARRAY_1_ARGS: &[ArgTypeSpec] = &[typed("arr", ARRAY_ONLY)];
 
+/// `sql_any_eq(needle, haystack)` — internal lowering for `needle = ANY(rhs)`.
+pub static SQL_ANY_EQ_ARGS: &[ArgTypeSpec] = &[any("value"), any("array")];
+
 /// `array_append(arr, value)` / `array_remove(arr, value)` /
 /// `array_contains(arr, value)` / `array_position(arr, value)` — an array
 /// plus an element of any type.

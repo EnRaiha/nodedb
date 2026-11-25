@@ -104,6 +104,9 @@ pub fn infer_computed_expr_type(expr: &SqlExpr, types: &HashMap<String, DdlColTy
         | SqlExpr::InList { .. }
         | SqlExpr::Between { .. }
         | SqlExpr::Like { .. } => DdlColType::Bool,
+        SqlExpr::Function { name, .. } if name.eq_ignore_ascii_case("sql_any_eq") => {
+            DdlColType::Bool
+        }
         // `time_bucket` keeps the type of the column it buckets.
         SqlExpr::Function { name, args, .. } if name.eq_ignore_ascii_case("time_bucket") => {
             let mut columns = args.iter().filter(|a| matches!(a, SqlExpr::Column { .. }));
