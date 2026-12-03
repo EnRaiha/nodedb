@@ -84,10 +84,6 @@ pub(crate) fn map_plan_error(
         | nodedb_sql::SqlError::DatatypeMismatch { .. } => crate::Error::DatatypeMismatch {
             detail: error.to_string(),
         },
-        // A WHERE whose value is no boolean: `42804`, as PostgreSQL gives it.
-        nodedb_sql::SqlError::DatatypeMismatch { detail } => {
-            crate::Error::DatatypeMismatch { detail }
-        }
         nodedb_sql::SqlError::InvalidLimitValue { clause, value } => {
             crate::Error::InvalidLimitValue { clause, value }
         }
