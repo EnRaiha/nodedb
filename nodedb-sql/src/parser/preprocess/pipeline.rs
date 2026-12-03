@@ -267,7 +267,7 @@ mod tests {
         let result =
             pp("INSERT INTO docs [{ id: 'a', name: 'Alice' }, { id: 'b', role: 'admin' }]")
                 .unwrap();
-        assert!(result.sql.contains("NULL"));
+        assert!(result.sql.contains("DEFAULT"));
         assert!(result.sql.contains("'Alice'"));
         assert!(result.sql.contains("'admin'"));
     }
