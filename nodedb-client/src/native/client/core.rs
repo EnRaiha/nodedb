@@ -313,5 +313,13 @@ pub(super) fn is_connection_error(e: &NodeDbError) -> bool {
 }
 
 #[cfg(test)]
+#[path = "core_test_mock.rs"]
+mod test_mock;
+
+#[cfg(test)]
 #[path = "core_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "core_pin_tests.rs"]
+mod pin_tests;
