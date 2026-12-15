@@ -14,7 +14,8 @@
 //!
 //! `ttl_ms` on `Incr` / `BatchPut` lives outside the value body
 //! (`KvEntry.expire_at_ms`), so it is staged separately from the value: when
-//! non-zero, it is ALSO recorded in the overlay's KV TTL delta map
+//! the TTL it arms is non-zero (for `Incr`, as `ttl_mode` decides against
+//! the value the statement read), it is ALSO recorded in the overlay's KV TTL delta map
 //! (`StagedTtl::ExpireAt`, sibling to `Staged`, populated the same way
 //! `stage_kv_ttl.rs` stages `EXPIRE`) so a same-transaction `GetTtl` observes
 //! it. COMMIT still replays the buffered plan through the real
@@ -39,7 +40,7 @@ use crate::data::executor::handlers::kv::atomic::incr_float_reply;
 use crate::data::executor::handlers::kv::declared_body::fit_kv_image;
 use crate::data::executor::response_codec;
 use crate::data::executor::task::ExecutionTask;
-use crate::engine::kv::fitted_counter_f64;
+use crate::engine::kv::{IncrStep, fitted_counter_f64};
 use crate::types::TxnId;
 
 /// The rules a staged atomic image meets: the write policy, and the declared
@@ -73,27 +74,31 @@ impl CoreLoop {
                 surrogate,
                 rls_write_check,
                 shape,
+                ttl_mode,
             } => {
                 let declared = match self.kv_op_columns(task, declared_columns, collection.as_str())
                 {
                     Ok(declared) => declared,
                     Err(refusal) => return refusal,
                 };
-                let ctx = match self
-                    .kv_stage_ctx_resolved(
-                        task,
-                        tid,
-                        txn_id,
-                        collection.as_str(),
-                        key,
-                        Some(*surrogate),
-                    )
-                    .and_then(|ctx| self.stage_kv_ttl_side_effect(&ctx, *ttl_ms).map(|()| ctx))
-                {
+                let ctx = match self.kv_stage_ctx_resolved(
+                    task,
+                    tid,
+                    txn_id,
+                    collection.as_str(),
+                    key,
+                    Some(*surrogate),
+                ) {
                     Ok(ctx) => ctx,
                     Err(e) => return self.response_error(task, e),
                 };
-                self.stage_kv_incr(&ctx, key, *delta, shape, (rls_write_check, declared))
+                let step = IncrStep {
+                    delta: *delta,
+                    ttl_ms: *ttl_ms,
+                    ttl_mode: *ttl_mode,
+                    shape,
+                };
+                self.stage_kv_incr(&ctx, key, step, (rls_write_check, declared))
             }
             KvOp::IncrFloat {
                 collection,
@@ -237,14 +242,25 @@ impl CoreLoop {
         &mut self,
         ctx: &StageCtx<'_>,
         key: &[u8],
-        delta: i64,
-        shape: &KvCounterShape,
+        step: IncrStep<'_>,
         (rls_write_check, declared): ImageRules<'_>,
     ) -> Response {
+        let IncrStep {
+            delta,
+            ttl_ms,
+            ttl_mode,
+            shape,
+        } = step;
         let current = match self.resolve_kv_current(ctx, key) {
             Ok(current) => current,
             Err(e) => return self.response_error(ctx.task, e),
         };
+        // The TTL `ttl_mode` arms is decided from the same read the value is
+        // computed from, as the engine decides it at COMMIT.
+        let staged_ttl_ms = ttl_mode.effective_ttl_ms(ttl_ms, current.is_none());
+        if let Err(e) = self.stage_kv_ttl_side_effect(ctx, staged_ttl_ms) {
+            return self.response_error(ctx.task, e);
+        }
         let pk_column = self
             .kv_row_shape_of(ctx.database_id, ctx.tid, ctx.collection)
             .declared_pk;
