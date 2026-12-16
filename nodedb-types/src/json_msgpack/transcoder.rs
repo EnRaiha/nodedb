@@ -149,7 +149,7 @@ fn transcode_value(c: &mut Cursor<'_>, out: &mut String) -> zerompk::Result<()> 
             transcode_map(c, out, l)?;
         }
 
-        // fixext8: instants render as ISO 8601, other types as null
+        // fixext8: instants render as ISO 8601; geometry / scalar ext payloads use the shared decoder
         0xD7 => {
             let (ext_type, payload) = c.take_fixext8()?;
             match instant_from_ext(ext_type, payload) {
@@ -158,7 +158,7 @@ fn transcode_value(c: &mut Cursor<'_>, out: &mut String) -> zerompk::Result<()> 
                     out.push_str(&NdbDateTime::from_micros(micros).to_iso8601());
                     out.push('"');
                 }
-                None => out.push_str("null"),
+                None => transcode_ext_payload(out, ext_type, payload),
             }
         }
 
@@ -199,13 +199,18 @@ fn transcode_value(c: &mut Cursor<'_>, out: &mut String) -> zerompk::Result<()> 
 fn transcode_ext(c: &mut Cursor<'_>, out: &mut String, len: usize) -> zerompk::Result<()> {
     let ext_type = c.take()? as i8;
     let payload = c.take_n(len)?;
+    transcode_ext_payload(out, ext_type, payload);
+    Ok(())
+}
+
+fn transcode_ext_payload(out: &mut String, ext_type: i8, payload: &[u8]) {
     // A UUID or decimal ext: its text as a JSON string. Neither text holds a
     // character JSON escapes.
     if let Some(text) = scalar_ext_json_text(ext_type, payload) {
         out.push('"');
         out.push_str(&text);
         out.push('"');
-        return Ok(());
+        return;
     }
     match geometry_from_ext(ext_type, payload)
         .and_then(|g| sonic_rs::to_string(&geojson_tree(&g)).ok())
@@ -213,7 +218,6 @@ fn transcode_ext(c: &mut Cursor<'_>, out: &mut String, len: usize) -> zerompk::R
         Some(json) => out.push_str(&json),
         None => out.push_str("null"),
     }
-    Ok(())
 }
 
 fn write_int(out: &mut String, v: i64) {
@@ -370,6 +374,25 @@ mod tests {
 
         let unknown = [0xD7, 0x09, 0, 0, 0, 0, 0, 0, 0, 1];
         assert_eq!(msgpack_to_json_string(&unknown).unwrap(), "null");
+    }
+
+    #[test]
+    fn fixext8_geometry_renders_geojson() {
+        use crate::geometry::{Geometry, GeometryKind, Srid, SridGeometry};
+        use crate::json_msgpack::EXT_GEOMETRY;
+        use crate::json_msgpack::writer::value_to_msgpack;
+
+        let g = SridGeometry::new(
+            Srid::new(200).unwrap(),
+            Geometry::empty(GeometryKind::LineString),
+        );
+        let mp = value_to_msgpack(&crate::Value::Geometry(g.clone())).unwrap();
+        assert_eq!(mp.len(), 10);
+        assert_eq!(mp[0], 0xD7);
+        assert_eq!(mp[1], EXT_GEOMETRY as u8);
+        let json_str = msgpack_to_json_string(&mp).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json_str).unwrap();
+        assert_eq!(parsed, geojson_tree(&g));
     }
 
     /// A non-finite float transcodes to its PostgreSQL text in a JSON

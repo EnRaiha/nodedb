@@ -131,14 +131,14 @@ fn read_json_value(c: &mut Cursor<'_>) -> zerompk::Result<serde_json::Value> {
             read_json_map(c, l)
         }
 
-        // fixext8: instants render as ISO 8601, other types as null
+        // fixext8: instants render as ISO 8601; geometry / scalar ext payloads use the shared decoder
         0xD7 => {
             let (ext_type, payload) = c.take_fixext8()?;
             Ok(match instant_from_ext(ext_type, payload) {
                 Some((_, micros)) => {
                     serde_json::Value::String(NdbDateTime::from_micros(micros).to_iso8601())
                 }
-                None => serde_json::Value::Null,
+                None => json_ext_payload(ext_type, payload),
             })
         }
 
@@ -178,10 +178,14 @@ fn read_json_value(c: &mut Cursor<'_>) -> zerompk::Result<serde_json::Value> {
 fn read_json_ext(c: &mut Cursor<'_>, len: usize) -> zerompk::Result<serde_json::Value> {
     let ext_type = c.take()? as i8;
     let payload = c.take_n(len)?;
+    Ok(json_ext_payload(ext_type, payload))
+}
+
+fn json_ext_payload(ext_type: i8, payload: &[u8]) -> serde_json::Value {
     if let Some(text) = scalar_ext_json_text(ext_type, payload) {
-        return Ok(serde_json::Value::String(text));
+        return serde_json::Value::String(text);
     }
-    Ok(geometry_from_ext(ext_type, payload).map_or(serde_json::Value::Null, |g| geojson_tree(&g)))
+    geometry_from_ext(ext_type, payload).map_or(serde_json::Value::Null, |g| geojson_tree(&g))
 }
 
 fn read_json_str(c: &mut Cursor<'_>, len: usize) -> zerompk::Result<serde_json::Value> {
@@ -383,6 +387,23 @@ mod tests {
     fn unknown_ext_is_null() {
         let bytes = [0xD7, 0x09, 0, 0, 0, 0, 0, 0, 0, 1];
         assert_eq!(json_from_msgpack(&bytes).unwrap(), json!(null));
+    }
+
+    #[test]
+    fn fixext8_geometry_renders_geojson() {
+        use crate::geometry::{Geometry, GeometryKind, Srid, SridGeometry};
+        use crate::json_msgpack::EXT_GEOMETRY;
+        use crate::json_msgpack::writer::value_to_msgpack;
+
+        let g = SridGeometry::new(
+            Srid::new(200).unwrap(),
+            Geometry::empty(GeometryKind::LineString),
+        );
+        let bytes = value_to_msgpack(&crate::Value::Geometry(g.clone())).unwrap();
+        assert_eq!(bytes.len(), 10);
+        assert_eq!(bytes[0], 0xD7);
+        assert_eq!(bytes[1], EXT_GEOMETRY as u8);
+        assert_eq!(json_from_msgpack(&bytes).unwrap(), geojson_tree(&g));
     }
 
     #[test]
