@@ -377,7 +377,7 @@ mod tests {
     }
 
     #[test]
-    fn fixext8_geometry_renders_geojson() {
+    fn ext_geometry_renders_geojson() {
         use crate::geometry::{Geometry, GeometryKind, Srid, SridGeometry};
         use crate::json_msgpack::EXT_GEOMETRY;
         use crate::json_msgpack::writer::value_to_msgpack;
@@ -387,12 +387,14 @@ mod tests {
             Geometry::empty(GeometryKind::LineString),
         );
         let mp = value_to_msgpack(&crate::Value::Geometry(g.clone())).unwrap();
-        assert_eq!(mp.len(), 10);
-        assert_eq!(mp[0], 0xD7);
-        assert_eq!(mp[1], EXT_GEOMETRY as u8);
+        assert_eq!(mp[0], 0xC7);
+        assert_eq!(mp[2], EXT_GEOMETRY as u8);
         let json_str = msgpack_to_json_string(&mp).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&json_str).unwrap();
         assert_eq!(parsed, geojson_tree(&g));
+
+        let fixext8_unknown = [0xD7, EXT_GEOMETRY as u8, 0, 0, 0, 0, 0, 0, 0, 1];
+        assert_eq!(msgpack_to_json_string(&fixext8_unknown).unwrap(), "null");
     }
 
     /// A non-finite float transcodes to its PostgreSQL text in a JSON

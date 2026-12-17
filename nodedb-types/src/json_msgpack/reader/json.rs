@@ -390,7 +390,7 @@ mod tests {
     }
 
     #[test]
-    fn fixext8_geometry_renders_geojson() {
+    fn ext_geometry_renders_geojson() {
         use crate::geometry::{Geometry, GeometryKind, Srid, SridGeometry};
         use crate::json_msgpack::EXT_GEOMETRY;
         use crate::json_msgpack::writer::value_to_msgpack;
@@ -400,10 +400,13 @@ mod tests {
             Geometry::empty(GeometryKind::LineString),
         );
         let bytes = value_to_msgpack(&crate::Value::Geometry(g.clone())).unwrap();
-        assert_eq!(bytes.len(), 10);
-        assert_eq!(bytes[0], 0xD7);
-        assert_eq!(bytes[1], EXT_GEOMETRY as u8);
+        assert_eq!(bytes[0], 0xC7);
+        assert_eq!(bytes[2], EXT_GEOMETRY as u8);
         assert_eq!(json_from_msgpack(&bytes).unwrap(), geojson_tree(&g));
+
+        // fixext8 (0xD7) falls through to the shared ext decoder when not an instant.
+        let fixext8_unknown = [0xD7, EXT_GEOMETRY as u8, 0, 0, 0, 0, 0, 0, 0, 1];
+        assert_eq!(json_from_msgpack(&fixext8_unknown).unwrap(), json!(null));
     }
 
     #[test]
