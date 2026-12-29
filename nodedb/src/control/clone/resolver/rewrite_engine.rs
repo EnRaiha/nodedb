@@ -147,6 +147,7 @@ pub(super) fn rewrite_kv(
             surrogate_ceiling: _,
             system_time,
             sync_envelopes,
+            include_cursor,
         } if ctx.is_target(collection) => Ok(SourceRewrite::task(PhysicalPlan::Kv(KvOp::Scan {
             collection: ctx.source_qualified.clone(),
             cursor: cursor.clone(),
@@ -160,6 +161,7 @@ pub(super) fn rewrite_kv(
             surrogate_ceiling: ctx.kv_surrogate_ceiling,
             system_time: ctx.system_time(*system_time)?,
             sync_envelopes: *sync_envelopes,
+            include_cursor: *include_cursor,
         }))),
 
         KvOp::Get {
