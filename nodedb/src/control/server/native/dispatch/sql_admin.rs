@@ -3,7 +3,6 @@
 //! SET / SHOW / RESET (SQL form) and EXPLAIN handling for the native SQL
 //! dispatch path.
 
-use nodedb_sql::parser::preprocess::lex::find_ascii_case_insensitive;
 use nodedb_types::protocol::NativeResponse;
 use nodedb_types::strip_prefix_ascii_case_insensitive;
 use nodedb_types::value::Value;
@@ -38,29 +37,7 @@ pub(super) fn handle_set_sql(ctx: &DispatchCtx<'_>, seq: u64, sql: &str) -> Nati
         };
     }
 
-    let after_set = sql[4..].trim();
-    let after_set = strip_ascii_keyword(after_set, "SESSION")
-        .or_else(|| strip_ascii_keyword(after_set, "LOCAL"))
-        .map(str::trim_start)
-        .unwrap_or(after_set);
-
-    let (key, value) = if let Some(eq_pos) = after_set.find('=') {
-        (
-            after_set[..eq_pos].trim().to_lowercase(),
-            after_set[eq_pos + 1..]
-                .trim()
-                .trim_matches('\'')
-                .to_string(),
-        )
-    } else if let Some(to_pos) = find_ascii_case_insensitive(after_set, " TO ") {
-        (
-            after_set[..to_pos].trim().to_lowercase(),
-            after_set[to_pos + 4..]
-                .trim()
-                .trim_matches('\'')
-                .to_string(),
-        )
-    } else {
+    let Some((key, value)) = crate::control::server::shared::session::parse_set_command(sql) else {
         return sqlstate_error(seq, "42601", "invalid SET syntax");
     };
 
