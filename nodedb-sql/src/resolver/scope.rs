@@ -72,11 +72,16 @@ impl ColumnScope<'_> {
         let col = column.to_lowercase();
         let table = match table_ref {
             Some(table) => scope.table_by_ref(table)?,
-            None => match scope.resolve_bare(&col).ok()? {
-                BareColumn::Relation(table) => table,
-                BareColumn::Output => return scope.declared_column(None, &col),
-                BareColumn::Outer => return None,
-            },
+            None => {
+                if let Some(info) = scope.output_column_type(&col) {
+                    return Some(info);
+                }
+                match scope.resolve_bare(&col).ok()? {
+                    BareColumn::Relation(table) => table,
+                    BareColumn::Output => return scope.declared_column(None, &col),
+                    BareColumn::Outer => return None,
+                }
+            }
         };
         table.info.columns.iter().find(|c| c.name == col)
     }
