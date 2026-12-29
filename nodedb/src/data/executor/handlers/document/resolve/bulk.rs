@@ -126,18 +126,18 @@ impl CoreLoop {
             let ProjectedUpdateRow {
                 key: storage_key,
                 current_bytes,
-                old_doc,
-                doc,
-                old_post: _,
-                post: _,
+                old_doc: _,
+                doc: _,
+                old_post,
+                post,
                 updated_bytes: _,
                 valid,
             } = row;
             // Gate both pre-image and post-image, matching `gate_bulk_update_rows`.
             let crs = self.crs_context();
-            rls_write_gate::admit_row(rls_write_check, &old_doc, tid, collection, &crs)
+            rls_write_gate::admit_document_value(rls_write_check, &old_post, tid, collection, &crs)
                 .map_err(ErrorCode::from)?;
-            rls_write_gate::admit_row(rls_write_check, &doc, tid, collection, &crs)
+            rls_write_gate::admit_document_value(rls_write_check, &post, tid, collection, &crs)
                 .map_err(ErrorCode::from)?;
             let surrogate = storage_key.surrogate();
             let precondition_valid_time =
@@ -145,13 +145,14 @@ impl CoreLoop {
             // Rendered once here — `ResolvedPut::document_id` is the one `&str`
             // API downstream that still needs the storage key as text.
             let doc_id = storage_key.to_string();
+            let value = doc_format::encode_typed_resolved_body(&post).map_err(ErrorCode::from)?;
             mutations.push(put_mutation(
                 task.request.database_id,
                 ResolvedPut {
                     collection,
                     document_id: &doc_id,
                     surrogate,
-                    value: doc_format::encode_to_msgpack(&doc),
+                    value,
                     precondition: Some(current_bytes),
                     precondition_valid_time,
                     resolved_sum_targets,
@@ -159,7 +160,7 @@ impl CoreLoop {
                 },
             )?);
             if returning.is_some() {
-                returned_docs.push(nodedb_types::Value::from(doc));
+                returned_docs.push(post);
             }
         }
 
