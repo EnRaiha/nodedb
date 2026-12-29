@@ -399,10 +399,12 @@ fn undefined(op: &'static str, left: PgType, right: PgType) -> SqlError {
     }
 }
 
-/// Whether `column` keeps its comparison literal as written. Non-instant
-/// primary keys do; instant-typed keys coerce to typed instants.
+/// Whether `column` keeps its comparison literal as written. Primary keys keep
+/// their literal unless their declared type coerces on keys (instants and
+/// decimals).
 fn keeps_key_literal(column: &ColumnInfo) -> bool {
-    column.is_primary_key && !crate::planner::declared_type_coerce::is_instant(&column.data_type)
+    column.is_primary_key
+        && !crate::planner::declared_type_coerce::is_coerced_key_type(&column.data_type)
 }
 
 /// Whether `expr` is a non-instant primary-key column of `scope`.
@@ -727,6 +729,19 @@ mod tests {
             ))
             .is_err()
         );
+    }
+
+    /// A decimal primary key coerces an untyped numeric literal to `Decimal`
+    /// so canonical numeric key lookup matches `'1.00'` with `1`.
+    #[test]
+    fn a_decimal_primary_key_coerces_untyped_numeric_literals() {
+        let pk = column("k", SqlDataType::Decimal(None), true);
+        assert_eq!(
+            coerce_column_literal(&pk, "=", SqlValue::String("1.00".into()))
+                .expect("numeric string coerces"),
+            SqlValue::Decimal("1.00".parse().expect("decimal"))
+        );
+        assert!(coerce_column_literal(&pk, "=", SqlValue::String("nope".into())).is_err());
     }
 
     /// An operand with no plan-time type defers the pair to run time.
