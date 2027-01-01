@@ -259,6 +259,8 @@ pub const KNOWN_PG_RUNTIME_PARAMETERS: &[&str] = &[
     "nodedb.shuffle_agg_num_parts",
     "nodedb.broadcast_threshold_bytes",
     "nodedb.shuffle_agg_threshold",
+    // Compares the columns a plan reads with the keys its input writes.
+    "nodedb.row_key_probe",
     "rounding_mode",
 ];
 
@@ -323,6 +325,8 @@ pub const SETTABLE_RUNTIME_PARAMETERS: &[&str] = &[
     // BY's estimated group cardinality (from ANALYZE distinct_count) exceeds
     // this, the planner auto-selects a whole-aggregate shuffle.
     "nodedb.shuffle_agg_threshold",
+    // Compares the columns a plan reads with the keys its input writes.
+    "nodedb.row_key_probe",
     // Unprefixed NodeDB session knob — Calvin cross-shard mode (paired
     // SHOW cross_shard_txn). Read by the routing planner via the session
     // parameter bag.

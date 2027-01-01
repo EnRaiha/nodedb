@@ -1494,6 +1494,8 @@ fn query_variants_match_oracle() {
             right_rls_filters: Vec::new(),
             left_scan_filters: Vec::new(),
             right_scan_filters: Vec::new(),
+            left_rows: Default::default(),
+            right_rows: Default::default(),
         }),
         PhysicalPlan::Query(QueryOp::ShuffleJoinConsume {
             build_path: String::new(),
