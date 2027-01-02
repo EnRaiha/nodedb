@@ -3,7 +3,9 @@
 //! Session parameter methods (SET/SHOW) on SessionStore.
 
 use super::connection::SessionId;
-use nodedb_sql::parser::preprocess::lex::find_ascii_case_insensitive;
+use nodedb_sql::parser::preprocess::lex::{
+    SqlSegment, find_ascii_case_insensitive, segments, without_comments,
+};
 use nodedb_types::strip_prefix_ascii_case_insensitive;
 
 use super::store::SessionStore;
@@ -99,7 +101,8 @@ impl SessionStore {
 ///
 /// Supports plain single-quoted strings (`'it''s'`), escape strings (`E'a\nb'`),
 /// dollar-quoted strings (`$$a=b$$`, `$tag$a$$b$tag$`), double-quoted values,
-/// and unquoted values. Returns `(key, value)` on success, or `None` if not a
+/// unquoted values, and a list of them (`a, 'b'`). A comment beside the value
+/// is no part of it. Returns `(key, value)` on success, or `None` if not a
 /// valid SET command.
 pub fn parse_set_command(sql: &str) -> Option<(String, String)> {
     let trimmed = sql.trim();
@@ -130,8 +133,75 @@ pub fn parse_set_command(sql: &str) -> Option<(String, String)> {
         return None;
     }
 
-    let value = decode_set_value(raw_value)?;
-    Some((key.to_lowercase(), value))
+    let key = key.to_lowercase();
+    let value = decode_set_values(&key, raw_value)?;
+    Some((key, value))
+}
+
+/// The text of the value or the value list on the right of `SET key =`, in
+/// the form `SHOW` gives: the values with `, ` between them.
+fn decode_set_values(key: &str, raw: &str) -> Option<String> {
+    // A dollar-quoted string can hold a comma and comment marks.
+    if let Some(opened) = raw.strip_prefix('$') {
+        let delim = &raw[..opened.find('$')? + 2];
+        let end = raw[delim.len()..].find(delim)? + 2 * delim.len();
+        let after = without_comments(&raw[end..]);
+        if !after.trim().trim_end_matches(';').trim().is_empty() {
+            return None;
+        }
+        return decode_set_value(&raw[..end]);
+    }
+    let text = without_comments(raw);
+    let text = text.trim().trim_end_matches(';').trim();
+    let entries = list_entries(text);
+    if let [only] = entries.as_slice() {
+        return decode_set_value(only);
+    }
+    let values = entries.iter().map(|entry| {
+        let entry = entry.trim();
+        let value = decode_set_value(entry).filter(|value| !value.is_empty())?;
+        // `search_path` lists names, so one that is no plain name is quoted.
+        let quoted = entry.starts_with(['\'', '"', 'E', 'e']) && value != entry;
+        Some(
+            if key == "search_path" && quoted && !is_plain_name(&value) {
+                format!("\"{}\"", value.replace('"', "\"\""))
+            } else {
+                value
+            },
+        )
+    });
+    Some(values.collect::<Option<Vec<_>>>()?.join(", "))
+}
+
+/// `text` cut at each comma that is outside a string and a quoted name.
+fn list_entries(text: &str) -> Vec<String> {
+    let mut entries = vec![String::new()];
+    for segment in segments(text) {
+        let (SqlSegment::Text(part)
+        | SqlSegment::SingleQuotedString(part)
+        | SqlSegment::QuotedIdent(part)) = segment
+        else {
+            continue;
+        };
+        let mut pieces = match segment {
+            SqlSegment::Text(_) => part.split(',').collect::<Vec<_>>(),
+            _ => vec![part],
+        }
+        .into_iter();
+        if let (Some(last), Some(first)) = (entries.last_mut(), pieces.next()) {
+            last.push_str(first);
+        }
+        entries.extend(pieces.map(str::to_owned));
+    }
+    entries
+}
+
+/// Whether `name` reads the same with and without double quotes.
+fn is_plain_name(name: &str) -> bool {
+    name.starts_with(|c: char| c == '_' || c.is_ascii_lowercase())
+        && name
+            .chars()
+            .all(|c| matches!(c, '_' | '$') || c.is_ascii_lowercase() || c.is_ascii_digit())
 }
 
 /// Decode a `SET` RHS value literal: dollar-quoted (`$$...$$`, `$tag$...$tag$`),
@@ -500,6 +570,40 @@ mod tests {
         assert_eq!(parse_set_command(r"SET application_name = E'open"), None);
         assert_eq!(parse_set_command(r"SET application_name = E'\0'"), None);
         assert_eq!(parse_set_command("SET application_name = $$open"), None);
+    }
+
+    #[test]
+    fn parse_set_value_lists() {
+        for (sql, value) in [
+            ("SET search_path = 'a', 'b'", "a, b"),
+            ("SET search_path = a, \"B\"", "a, \"B\""),
+            ("SET search_path TO \"$user\", public;", "\"$user\", public"),
+            ("SET search_path = 'a, b'", "a, b"),
+            ("SET datestyle = ISO, DMY", "ISO, DMY"),
+            ("SET datestyle = 'ISO', 'DMY'", "ISO, DMY"),
+        ] {
+            let parsed = parse_set_command(sql).unwrap_or_else(|| panic!("{sql}"));
+            assert_eq!(parsed.1, value, "{sql}");
+        }
+        for sql in ["SET search_path = a,", "SET search_path = 'a', 'b"] {
+            assert_eq!(parse_set_command(sql), None, "{sql}");
+        }
+    }
+
+    #[test]
+    fn parse_set_leaves_out_a_comment() {
+        for sql in [
+            "SET application_name = 'x' /* c */",
+            "SET application_name = 'x' -- it's",
+            "SET application_name = /* c */ 'x';",
+            "SET application_name TO $$x$$ /* c */",
+            "SET application_name = x /* 'c', d */",
+        ] {
+            let parsed = parse_set_command(sql).unwrap_or_else(|| panic!("{sql}"));
+            assert_eq!(parsed.1, "x", "{sql}");
+        }
+        let (_, kept) = parse_set_command("SET application_name = 'a -- b, /* c */'").unwrap();
+        assert_eq!(kept, "a -- b, /* c */");
     }
 
     #[test]
